@@ -57,8 +57,8 @@ Variables (optional):
 4. Authorized redirect URI ต้องเป็น <APP_URL>/auth/google/callback
 5. ตั้ง GOOGLE_CLIENT_ID และ GOOGLE_CLIENT_SECRET เป็น Worker secrets
 6. Login scopes: openid, email, profile
-7. สำหรับ Gmail sending ให้ขอ gmail.send และสร้าง refresh token ของบัญชีผู้ส่งแยกต่างหาก ตั้งเป็น GMAIL_REFRESH_TOKEN
-8. เพิ่มอีเมลเจ้าของร้านใน ADMIN_EMAILS ก่อนล็อกอินครั้งแรก
+7. สำหรับ Gmail ให้เปิด 2-Step Verification และสร้าง App Password จาก Google Account จากนั้นตั้ง GMAIL_USER และ GMAIL_APP_PASSWORD เป็น Worker Secrets
+8. เพิ่มอีเมล Google ของเจ้าของร้านใน ADMIN_EMAILS ก่อนล็อกอินครั้งแรก
 
 ## Deploy
 ~~~bash
