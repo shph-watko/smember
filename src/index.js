@@ -145,7 +145,8 @@ async function orderDetails(env,orderId) {
  const payments=await env.DB.prepare("SELECT * FROM payments WHERE order_id=? ORDER BY created_at DESC").bind(orderId).all();
  const tasks=await env.DB.prepare("SELECT t.*,u.name AS assigned_name FROM service_tasks t LEFT JOIN users u ON u.id=t.assigned_to WHERE t.order_id=? ORDER BY t.created_at").bind(orderId).all();
  const downloads=await env.DB.prepare("SELECT fd.id,fd.downloads,fd.max_downloads,fd.expires_at,oi.product_name,oi.order_id FROM font_downloads fd JOIN order_items oi ON oi.id=fd.order_item_id WHERE oi.order_id=? AND fd.user_id=?").bind(orderId,order.user_id).all();
- return {order,items:items.results||[],payments:payments.results||[],tasks:tasks.results||[],downloads:downloads.results||[]};
+ const refunds=await env.DB.prepare("SELECT * FROM refund_requests WHERE order_id=? ORDER BY created_at DESC").bind(orderId).all();
+ return {order,items:items.results||[],payments:payments.results||[],tasks:tasks.results||[],downloads:downloads.results||[],refunds:refunds.results||[]};
 }
 async function apiOrderCreate(req,env,user) {
  const b=await req.json(); const items=Array.isArray(b.items)?b.items:[]; if(!items.length) return json({error:"กรุณาเลือกสินค้า"},400);
@@ -342,6 +343,28 @@ async function adminRoute(req,env,url,user) {
   if(state==="approved"){await env.DB.prepare("UPDATE users SET role='agent',referral_code=COALESCE(referral_code,?),updated_at=? WHERE id=?").bind("AG"+crypto.randomUUID().slice(0,8).toUpperCase(),now(),b.user_id).run();await env.DB.prepare("INSERT OR IGNORE INTO wallets (user_id) VALUES (?)").bind(b.user_id).run();}
   await notify(env,b.user_id,state==="approved"?"อนุมัติการเป็นตัวแทนแล้ว":"ผลการสมัครตัวแทน","สถานะใบสมัครของคุณ: "+state,null);
   await audit(env,user,"agent_application."+state,"agent_applications",p[3],{},req);return json({ok:true});
+ }
+ if(req.method==="POST"&&resource==="refunds"&&["paid","reject","processing"].includes(p[4])){
+  const r=await env.DB.prepare("SELECT r.*,o.order_no,o.id AS oid FROM refund_requests r JOIN orders o ON o.id=r.order_id WHERE r.id=?").bind(p[3]).first();if(!r)return json({error:"ไม่พบคำขอคืนเงิน"},404);
+  const b=await req.json().catch(()=>({}));const action=p[4];
+  if(action==="paid"){
+   await env.DB.prepare("UPDATE refund_requests SET status='paid',admin_note=?,reviewed_by=?,reviewed_at=?,updated_at=? WHERE id=?").bind(b.note||null,user.id,now(),now(),p[3]).run();
+   await env.DB.prepare("UPDATE orders SET payment_status='refunded',status='refunded',updated_at=? WHERE id=?").bind(now(),r.oid).run();
+   await env.DB.prepare("UPDATE payments SET status='refunded',updated_at=? WHERE order_id=?").bind(now(),r.oid).run();
+   await notify(env,r.user_id,"คืนเงินเรียบร้อยแล้ว","คืนเงินคำสั่งซื้อ "+r.order_no+" จำนวน ฿"+Number(r.amount).toFixed(2)+" แล้ว","refund_paid",{order_no:r.order_no,amount:Number(r.amount).toFixed(2)});
+  } else {
+   const next=action==="processing"?"processing":"rejected";
+   await env.DB.prepare("UPDATE refund_requests SET status=?,admin_note=?,reviewed_by=?,reviewed_at=?,updated_at=? WHERE id=?").bind(next,b.note||null,user.id,now(),now(),p[3]).run();
+   if(action==="reject")await notify(env,r.user_id,"คำขอคืนเงินมีการอัปเดต","คำขอคืนเงินคำสั่งซื้อ "+r.order_no+" : "+(b.note||"กรุณาติดต่อร้าน"),"refund_rejected",{order_no:r.order_no,reason:b.note||"กรุณาติดต่อร้าน"});
+   else await notify(env,r.user_id,"กำลังตรวจสอบคำขอคืนเงิน","ร้านกำลังตรวจสอบคำขอคืนเงิน "+r.order_no,null);
+  }
+  await audit(env,user,"refund."+action,"refund_requests",p[3],{order_no:r.order_no,amount:r.amount},req);return json({ok:true});
+ }
+ if(req.method==="POST"&&resource==="orders"&&p[4]==="cancel"){
+  const d=await orderDetails(env,p[3]);if(!d)return json({error:"ไม่พบคำสั่งซื้อ"},404);
+  if(d.order.payment_status==="paid")return json({error:"ออเดอร์ที่ชำระเงินแล้วต้องใช้กระบวนการคืนเงิน"},400);
+  await env.DB.prepare("UPDATE orders SET status='cancelled',updated_at=? WHERE id=?").bind(now(),p[3]).run();
+  await notify(env,d.order.user_id,"คำสั่งซื้อถูกยกเลิก","คำสั่งซื้อ "+d.order.order_no+" ถูกยกเลิกโดยร้าน",null);await audit(env,user,"order.cancel","orders",p[3],{},req);return json({ok:true});
  }
  if(req.method==="POST"&&resource==="withdrawals"&&["paid","reject","approve"].includes(p[4])){
   const w=await env.DB.prepare("SELECT * FROM withdrawals WHERE id=?").bind(p[3]).first();if(!w)return json({error:"ไม่พบคำขอ"},404);
