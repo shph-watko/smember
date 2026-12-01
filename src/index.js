@@ -13,7 +13,7 @@ const cookie = (name,value,maxAge,secure=true) => name+"="+encodeURIComponent(va
 const clearCookie = (name,secure=true) => name+"=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"+(secure?"; Secure":"");
 async function currentUser(req,env) {
  const token=cookieMap(req)[COOKIE]; if(!token) return null;
- const h=await hash(token); const row=await env.DB.prepare("SELECT u.id,u.email,u.name,u.avatar_url,u.phone,u.role,u.status,u.referral_code,u.permissions_json FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?").bind(h,now()).first();
+ const h=await hash(token); const row=await env.DB.prepare("SELECT u.id,u.email,u.name,u.avatar_url,u.phone,u.role,u.status,u.referral_code,u.referred_by,u.permissions_json FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?").bind(h,now()).first();
  if(!row || row.status!=="active") return null;
  return row;
 }
@@ -81,7 +81,8 @@ async function orderDetails(env,orderId) {
  const items=await env.DB.prepare("SELECT * FROM order_items WHERE order_id=?").bind(orderId).all();
  const payments=await env.DB.prepare("SELECT * FROM payments WHERE order_id=? ORDER BY created_at DESC").bind(orderId).all();
  const tasks=await env.DB.prepare("SELECT t.*,u.name AS assigned_name FROM service_tasks t LEFT JOIN users u ON u.id=t.assigned_to WHERE t.order_id=? ORDER BY t.created_at").bind(orderId).all();
- return {order,items:items.results||[],payments:payments.results||[],tasks:tasks.results||[]};
+ const downloads=await env.DB.prepare("SELECT fd.id,fd.downloads,fd.max_downloads,fd.expires_at,oi.product_name,oi.order_id FROM font_downloads fd JOIN order_items oi ON oi.id=fd.order_item_id WHERE oi.order_id=? AND fd.user_id=?").bind(orderId,order.user_id).all();
+ return {order,items:items.results||[],payments:payments.results||[],tasks:tasks.results||[],downloads:downloads.results||[]};
 }
 async function apiOrderCreate(req,env,user) {
  const b=await req.json(); const items=Array.isArray(b.items)?b.items:[]; if(!items.length) return json({error:"กรุณาเลือกสินค้า"},400);
@@ -267,6 +268,7 @@ async function adminRoute(req,env,url,user) {
  if(req.method==="GET"&&resource==="reports")return json({report:await dashboard(env)});
  if(req.method==="GET"&&p.length===3){const items=await adminResourceList(env,resource);if(!items)return json({error:"ไม่พบเมนู"},404);return json({items});}
  if(req.method==="GET"&&resource==="orders"&&p[3]){const d=await orderDetails(env,p[3]);return d?json(d):json({error:"ไม่พบคำสั่งซื้อ"},404);}
+ if(req.method==="GET"&&resource==="payments"&&p[4]==="slip"){const pay=await env.DB.prepare("SELECT slip_key,slip_mime FROM payments WHERE id=?").bind(p[3]).first();if(!pay||!pay.slip_key)return json({error:"ไม่พบไฟล์สลิป"},404);const obj=await env.FILES.get(pay.slip_key);if(!obj)return json({error:"ไม่พบไฟล์สลิปใน R2"},404);return new Response(obj.body,{headers:{"content-type":pay.slip_mime||"application/octet-stream","cache-control":"private, no-store","content-disposition":"inline"}});}
  if(req.method==="POST"&&resource==="payments"&&p[4]==="approve"){await approvePayment(env,p[3],user,req);return json({ok:true});}
  if(req.method==="POST"&&resource==="payments"&&p[4]==="reject"){const b=await req.json();await rejectPayment(env,p[3],b.reason,user,req);return json({ok:true});}
  if(req.method==="POST"&&resource==="tasks"&&p[4]==="status"){const b=await req.json();await completeTask(env,p[3],b,user,req);return json({ok:true});}
@@ -302,7 +304,7 @@ async function adminRoute(req,env,url,user) {
  if(req.method==="POST"&&resource==="notifications"&&p[3]==="broadcast"){
   const b=await req.json();const rows=await env.DB.prepare("SELECT id FROM users WHERE status='active'").all();for(const u of rows.results||[])await notify(env,u.id,b.title||"ประกาศจากร้าน",b.body||"",null);return json({sent:(rows.results||[]).length});
  }
- if(req.method==="POST"&&p.length===3){
+ if(req.method==="POST"&&p.length===3&&resource!=="upload"){
   const b=await req.json();const id=await insertResource(env,resource,b);await audit(env,user,"resource.create",resource,id,{},req);return json({ok:true,id},201);
  }
  if(req.method==="PATCH"&&p.length===4){
@@ -372,7 +374,7 @@ async function route(req,env,ctx) {
   }
   if(path==="/api/logout"&&req.method==="POST"){
    const c=cookieMap(req)[COOKIE];if(c)await env.DB.prepare("DELETE FROM sessions WHERE token_hash=?").bind(await hash(c)).run();
-   return json({ok:true},{},{ "set-cookie":clearCookie(COOKIE,url.protocol==="https:")});
+   return json({ok:true},200,{ "set-cookie":clearCookie(COOKIE,url.protocol==="https:")});
   }
   if(path==="/api/catalog"&&req.method==="GET"){
    const products=await env.DB.prepare("SELECT * FROM products WHERE active=1 ORDER BY featured DESC,created_at DESC").all();
@@ -391,10 +393,10 @@ async function route(req,env,ctx) {
    if(!user)return json({error:"กรุณาเข้าสู่ระบบ"},401);const d=await orderDetails(env,orderMatch[1]);if(!d||(!isAdmin(user)&&d.order.user_id!==user.id))return json({error:"ไม่พบคำสั่งซื้อ"},404);
    if(orderMatch[2]==="slip"&&req.method==="POST"){
     const form=await req.formData();const file=form.get("slip");if(!file||!file.size)return json({error:"กรุณาเลือกไฟล์สลิป"},400);
-    const key=await uploadFile(env,file,"images");const pay=d.payments[0];if(!pay)return json({error:"ไม่พบรายการชำระเงิน"},404);
+    if(file.size>8*1024*1024)return json({error:"สลิปต้องมีขนาดไม่เกิน 8 MB"},400);if(!["image/jpeg","image/png","image/webp","application/pdf"].includes(file.type))return json({error:"รองรับ JPG, PNG, WebP หรือ PDF"},400);const ext=(file.name.split(".").pop()||"bin").toLowerCase().replace(/[^a-z0-9]/g,"");const key="private/slips/"+d.order.id+"/"+ID()+"."+ext;await env.FILES.put(key,file.stream(),{httpMetadata:{contentType:file.type}});const pay=d.payments[0];if(!pay)return json({error:"ไม่พบรายการชำระเงิน"},404);
     await env.DB.prepare("UPDATE payments SET status='awaiting_review',slip_key=?,slip_mime=?,updated_at=? WHERE id=?").bind(key,file.type,now(),pay.id).run();
     await env.DB.prepare("UPDATE orders SET payment_status='awaiting_review',updated_at=? WHERE id=?").bind(now(),d.order.id).run();
-    await notifyAdmins(env,"มีสลิปใหม่รอตรวจสอบ","ออเดอร์ "+d.order.order_no+" อัปโหลดหลักฐานแล้ว",null);
+    await notifyAdmins(env,"มีสลิปใหม่รอตรวจสอบ","ออเดอร์ "+d.order.order_no+" อัปโหลดหลักฐานแล้ว","slip_uploaded",{order_no:d.order.order_no});
     return json({ok:true});
    }
    if(req.method==="GET")return json({order:d.order,items:d.items,payments:d.payments,tasks:d.tasks,promptpay_payload:promptPay(env.PROMPTPAY_ID,d.order.total,d.order.order_no)});
@@ -411,7 +413,6 @@ async function route(req,env,ctx) {
   const downloadMatch=path.match(/^\/api\/download\/([^/]+)$/);if(downloadMatch&&req.method==="GET"){if(!user)return json({error:"กรุณาเข้าสู่ระบบ"},401);const fd=await env.DB.prepare("SELECT * FROM font_downloads WHERE id=? AND user_id=?").bind(downloadMatch[1],user.id).first();if(!fd||fd.downloads>=fd.max_downloads||(fd.expires_at&&new Date(fd.expires_at)<new Date()))return json({error:"ไม่มีสิทธิ์ดาวน์โหลดหรือใช้สิทธิ์ครบแล้ว"},403);const obj=await env.FILES.get(fd.file_key);if(!obj)return json({error:"ไม่พบไฟล์ กรุณาติดต่อร้าน"},404);await env.DB.prepare("UPDATE font_downloads SET downloads=downloads+1 WHERE id=?").bind(fd.id).run();return new Response(obj.body,{headers:{"content-type":obj.httpMetadata&&obj.httpMetadata.contentType||"application/octet-stream","content-disposition":"attachment; filename=\"font-download\"","cache-control":"private, no-store"}});}
   if(path.startsWith("/api/admin/")){
    if(!user)return json({error:"กรุณาเข้าสู่ระบบ"},401);
-   if(!allowed(user,"dashboard"))return json({error:"ไม่มีสิทธิ์เข้าถึงหลังบ้าน"},403);
    return adminRoute(req,env,url,user);
   }
   return json({error:"ไม่พบ API"},404);
