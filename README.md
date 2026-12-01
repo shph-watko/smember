@@ -41,13 +41,14 @@ Worker ใช้ TCP socket ของ Cloudflare เพื่อเชื่อ�
 Secrets:
 - GOOGLE_CLIENT_ID
 - GOOGLE_CLIENT_SECRET
-- ADMIN_EMAILS (อีเมลแอดมินเริ่มต้น คั่นด้วย comma; ตั้งก่อนให้ลูกค้าเข้าเว็บ)
-- PROMPTPAY_ID (เบอร์พร้อมเพย์หรือเลข 13 หลักที่ผูกพร้อมเพย์)
-- GMAIL_REFRESH_TOKEN (ถ้าต้องการส่งอีเมล)
-- GMAIL_SENDER (เช่น ชื่อร้าน <you@gmail.com>)
+- ADMIN_EMAILS (อีเมล Google ของแอดมินคนแรก; คั่นหลายอีเมลด้วย comma)
+- PROMPTPAY_ID (เบอร์พร้อมเพย์ 10 หลักหรือเลข 13 หลักที่ผูกพร้อมเพย์)
+- GMAIL_USER (Gmail ผู้ส่ง)
+- GMAIL_APP_PASSWORD (App Password ไม่ใช่รหัสผ่านปกติ)
 
-Variables:
-- APP_URL (URL จริงของ Worker เช่น https://smember.<your-subdomain>.workers.dev)
+Variables (optional):
+- APP_URL (URL จริงของ Worker; หากไม่ตั้ง ระบบใช้ origin ของ request โดยอัตโนมัติ)
+- GMAIL_SENDER_NAME (ชื่อที่แสดงเป็นผู้ส่ง)
 
 ## Google OAuth setup
 1. เปิด Google Cloud Console และสร้าง/เลือก Project
@@ -74,7 +75,7 @@ npx wrangler secret put GMAIL_APP_PASSWORD
 npx wrangler deploy
 ~~~
 
-ใส่ URL จริงใน APP_URL ผ่าน Cloudflare Worker Settings > Variables and Secrets หรือ wrangler secret put APP_URL
+หากใช้ workers.dev ตามค่าเริ่มต้น ไม่ต้องตั้ง APP_URL เพราะระบบใช้ origin อัตโนมัติ; หากใช้ custom domain ให้ตั้ง APP_URL เป็น Worker variable
 
 ## GitHub auto deploy (optional)
 เพิ่ม GitHub Actions secrets ใน repository: `CLOUDFLARE_API_TOKEN` และ `CLOUDFLARE_ACCOUNT_ID` จากนั้น push เข้า branch `main` เพื่อให้ workflow deploy Worker โดยอัตโนมัติ (ไม่รัน D1 migrations ซ้ำในทุก deploy)
@@ -90,7 +91,7 @@ npx wrangler dev
 - [ ] ใส่ Google OAuth credentials
 - [ ] ตั้ง ADMIN_EMAILS เป็นอีเมล Google ของเจ้าของร้าน
 - [ ] ตั้ง PROMPTPAY_ID และทดสอบ QR ด้วยยอดเล็กน้อย
-- [ ] Run D1 migrations
+- [ ] ตรวจสอบสถานะ D1 migrations (migration 0001–0006 ถูกติดตั้งในฐานข้อมูลที่สร้างให้แล้ว; หากใช้ฐานข้อมูลใหม่ให้รัน `npx wrangler d1 migrations apply smember --remote`)
 - [ ] ตั้งค่า APP_URL และ authorized redirect URI
 - [ ] เปิด R2 binding
 - [ ] ทดสอบสมัคร/เข้าสู่ระบบด้วย Google
