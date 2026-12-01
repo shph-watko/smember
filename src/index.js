@@ -211,7 +211,7 @@ async function adminResourceList(env,resource) {
   agentApplications:"SELECT a.*,u.name AS user_name,u.email FROM agent_applications a JOIN users u ON u.id=a.user_id ORDER BY a.created_at DESC",
   orders:"SELECT o.*,u.name,u.email FROM orders o JOIN users u ON u.id=o.user_id ORDER BY o.created_at DESC LIMIT 300",
   payments:"SELECT p.*,o.order_no,u.name,u.email FROM payments p JOIN orders o ON o.id=p.order_id JOIN users u ON u.id=o.user_id ORDER BY p.created_at DESC LIMIT 300",
-  tasks:"SELECT t.*,o.order_no,oi.product_name,u.name AS assigned_name FROM service_tasks t JOIN orders o ON o.id=t.order_id LEFT JOIN order_items oi ON oi.id=t.order_item_id LEFT JOIN users u ON u.id=t.assigned_to ORDER BY t.created_at DESC LIMIT 300",
+  tasks:"SELECT t.*,o.order_no,oi.product_name,oi.customer_fields_json,oi.variant_name,oi.quantity,u.name AS assigned_name FROM service_tasks t JOIN orders o ON o.id=t.order_id LEFT JOIN order_items oi ON oi.id=t.order_item_id LEFT JOIN users u ON u.id=t.assigned_to ORDER BY t.created_at DESC LIMIT 300",
   coupons:"SELECT * FROM coupons ORDER BY created_at DESC",
   withdrawals:"SELECT w.*,u.name AS user_name,u.email FROM withdrawals w JOIN users u ON u.id=w.user_id ORDER BY w.created_at DESC",
   tickets:"SELECT t.*,u.name,u.email FROM tickets t JOIN users u ON u.id=t.user_id ORDER BY t.updated_at DESC",
@@ -293,7 +293,15 @@ async function approvePayment(env,paymentId,admin,req) {
    if(amount>0){await env.DB.prepare("INSERT OR IGNORE INTO agent_commissions (id,agent_id,order_id,order_item_id,amount,status) VALUES (?,?,?,?,?,'pending')").bind(ID(),buyer.referred_by,p.oid,it.id,amount).run();await env.DB.prepare("INSERT INTO wallets (user_id,balance,pending_balance) VALUES (?,0,?) ON CONFLICT(user_id) DO UPDATE SET pending_balance=pending_balance+excluded.pending_balance").bind(buyer.referred_by,amount).run();}
   }
  }
- if(!tasks){await env.DB.prepare("UPDATE orders SET status='completed',updated_at=? WHERE id=?").bind(now(),p.oid).run();await notify(env,p.user_id,"ฟอนต์พร้อมดาวน์โหลดแล้ว","คำสั่งซื้อ "+p.order_no+" มีไฟล์พร้อมดาวน์โหลดในหน้ารายละเอียดคำสั่งซื้อ","work_completed",{order_no:p.order_no});}
+ if(!tasks){
+  await env.DB.prepare("UPDATE orders SET status='completed',updated_at=? WHERE id=?").bind(now(),p.oid).run();
+  const direct=await env.DB.prepare("SELECT agent_id,SUM(amount) AS total FROM agent_commissions WHERE order_id=? AND status='pending' GROUP BY agent_id").bind(p.oid).all();
+  for(const x of direct.results||[]){
+   await env.DB.prepare("UPDATE agent_commissions SET status='available',updated_at=? WHERE order_id=? AND agent_id=? AND status='pending'").bind(now(),p.oid,x.agent_id).run();
+   await env.DB.prepare("UPDATE wallets SET balance=balance+?,pending_balance=MAX(0,pending_balance-?),updated_at=? WHERE user_id=?").bind(x.total,x.total,now(),x.agent_id).run();
+  }
+  await notify(env,p.user_id,"ฟอนต์พร้อมดาวน์โหลดแล้ว","คำสั่งซื้อ "+p.order_no+" มีไฟล์พร้อมดาวน์โหลดในหน้ารายละเอียดคำสั่งซื้อ","work_completed",{order_no:p.order_no});
+ }
  const details=await env.DB.prepare("SELECT name,email FROM users WHERE id=?").bind(p.user_id).first();
  await notify(env,p.user_id,"ยืนยันการชำระเงินแล้ว","ร้านตรวจสอบยอดชำระของ "+p.order_no+" เรียบร้อยแล้ว","payment_approved",{order_no:p.order_no});
  await audit(env,admin,"payment.approve","payments",paymentId,{order_no:p.order_no},req);
@@ -511,6 +519,7 @@ async function route(req,env,ctx) {
   if(orderMatch){
    if(!user)return json({error:"กรุณาเข้าสู่ระบบ"},401);const d=await orderDetails(env,orderMatch[1]);if(!d||(!isAdmin(user)&&d.order.user_id!==user.id))return json({error:"ไม่พบคำสั่งซื้อ"},404);
    if(orderMatch[2]==="slip"&&req.method==="POST"){
+    if(["paid","refunded"].includes(d.order.payment_status))return json({error:"คำสั่งซื้อนี้ชำระเงินเรียบร้อยแล้ว"},409);
     const form=await req.formData();const file=form.get("slip");if(!file||!file.size)return json({error:"กรุณาเลือกไฟล์สลิป"},400);
     if(file.size>8*1024*1024)return json({error:"สลิปต้องมีขนาดไม่เกิน 8 MB"},400);if(!["image/jpeg","image/png","image/webp","application/pdf"].includes(file.type))return json({error:"รองรับ JPG, PNG, WebP หรือ PDF"},400);const ext=(file.name.split(".").pop()||"bin").toLowerCase().replace(/[^a-z0-9]/g,"");const key="private/slips/"+d.order.id+"/"+ID()+"."+ext;await env.FILES.put(key,file.stream(),{httpMetadata:{contentType:file.type}});const pay=d.payments[0];if(!pay)return json({error:"ไม่พบรายการชำระเงิน"},404);
     await env.DB.prepare("UPDATE payments SET status='awaiting_review',slip_key=?,slip_mime=?,updated_at=? WHERE id=?").bind(key,file.type,now(),pay.id).run();
