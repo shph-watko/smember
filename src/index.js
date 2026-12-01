@@ -57,7 +57,7 @@ function b64(bytes) {
  for(let i=0;i<bytes.length;i++) binary+=String.fromCharCode(bytes[i]);
  return btoa(binary);
 }
-function utf8b64(text) { return b64(new TextEncoder().encode(String(text))); }
+function smtpB64(text) { return b64(new TextEncoder().encode(String(text))); }
 async function sendGmail(env,to,subject,body) {
  const username=String(env.GMAIL_USER||"").trim();
  const password=String(env.GMAIL_APP_PASSWORD||"").replace(/\s/g,"");
@@ -99,13 +99,13 @@ async function sendGmail(env,to,subject,body) {
   await expect([220]);
   await write("EHLO smember\r\n"); await expect([250]);
   await write("AUTH LOGIN\r\n"); await expect([334]);
-  await write(utf8b64(username)+"\r\n"); await expect([334]);
-  await write(utf8b64(password)+"\r\n"); await expect([235]);
+  await write(smtpB64(username)+"\r\n"); await expect([334]);
+  await write(smtpB64(password)+"\r\n"); await expect([235]);
   await write("MAIL FROM:<"+username+">\r\n"); await expect([250]);
   await write("RCPT TO:<"+cleanTo+">\r\n"); await expect([250,251]);
   await write("DATA\r\n"); await expect([354]);
-  const encodedBody=utf8b64(body).match(/.{1,76}/g)?.join("\r\n")||"";
-  const encodedSubject=utf8b64(subject);
+  const encodedBody=smtpB64(body).match(/.{1,76}/g)?.join("\r\n")||"";
+  const encodedSubject=smtpB64(subject);
   const message=[
    "From: \""+senderName+"\" <"+username+">",
    "To: <"+cleanTo+">",
