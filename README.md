@@ -21,10 +21,16 @@
 - Audit log, email templates and sending logs
 - Pastel-blue / cream responsive UI, bottom navigation, centered custom dialogs, Lucide icons, IBM Plex Sans Thai
 
-## Important: email delivery
-Gmail App Password ใช้กับ SMTP/IMAP ไม่ใช่ Gmail REST API โดยตรง และ Worker ชุดนี้ส่งอีเมลผ่าน Gmail API ด้วย OAuth refresh token เพื่อให้ทำงานบน Workers ได้
-ต้องเปิด Gmail API และตั้ง GMAIL_REFRESH_TOKEN ที่มี scope https://www.googleapis.com/auth/gmail.send เพิ่มเติมจาก Google OAuth client ที่ใช้ login
-ห้าม commit refresh token, client secret หรือ App Password ลง GitHub
+## Gmail notifications (App Password)
+ระบบส่งอีเมลผ่าน Gmail SMTP แบบ TLS บน port 465 โดยใช้ Gmail App Password ตามที่ร้านต้องการ ไม่ใช้ Gmail API refresh token
+ตั้งค่า Worker secrets:
+- GMAIL_USER (บัญชี Gmail ที่ใช้ส่ง)
+- GMAIL_APP_PASSWORD (App Password 16 ตัว; ห้ามใส่รหัสผ่าน Gmail ปกติ)
+ตั้งค่า variable ได้:
+- GMAIL_SENDER_NAME (ชื่อผู้ส่งที่แสดง เช่น s.member)
+
+ข้อกำหนด: บัญชี Gmail ต้องเปิด 2-Step Verification และสร้าง App Password ได้ตามนโยบายบัญชี Google ของคุณ ห้าม commit App Password ลง GitHub
+Worker ใช้ TCP socket ของ Cloudflare เพื่อเชื่อม SMTP โดยใช้ TLS/465; Cloudflare ระบุว่ารองรับ TCP sockets สำหรับโปรโตคอล SMTP และบล็อก outbound port 25 จึงใช้พอร์ต 465 แทน
 
 ## Required Cloudflare bindings
 ดูไฟล์ wrangler.jsonc:
@@ -62,9 +68,9 @@ npx wrangler secret put GOOGLE_CLIENT_ID
 npx wrangler secret put GOOGLE_CLIENT_SECRET
 npx wrangler secret put ADMIN_EMAILS
 npx wrangler secret put PROMPTPAY_ID
-# Optional
-npx wrangler secret put GMAIL_REFRESH_TOKEN
-npx wrangler secret put GMAIL_SENDER
+# Optional - Gmail SMTP notifications
+npx wrangler secret put GMAIL_USER
+npx wrangler secret put GMAIL_APP_PASSWORD
 npx wrangler deploy
 ~~~
 
@@ -87,7 +93,7 @@ npx wrangler dev
 - [ ] ทดสอบสมัคร/เข้าสู่ระบบด้วย Google
 - [ ] เพิ่มสินค้าและแพ็กเกจจริง
 - [ ] ทดสอบอัปโหลดสลิปและตรวจสอบยอดเงินจริงก่อนอนุมัติ
-- [ ] หากใช้ Gmail แจ้งเตือน ให้ตั้ง GMAIL_REFRESH_TOKEN แล้วทดสอบอีเมล
+- [ ] หากใช้ Gmail แจ้งเตือน ให้ตั้ง GMAIL_USER และ GMAIL_APP_PASSWORD แล้วทดสอบอีเมล
 - [ ] ตรวจสอบสิทธิ์จำหน่ายสินค้าและเงื่อนไขคืนเงินก่อนเปิดขาย
 
 ## Security notes
