@@ -192,7 +192,7 @@ async function updateResource(env,resource,id,b,user) {
   coupons:["coupons",["code","discount_type","discount_value","min_order","max_discount","usage_limit","per_user_limit","starts_at","ends_at","active"]],
   announcements:["announcements",["title","body","status","starts_at","ends_at"]],
   faqs:["faqs",["question","answer","sort_order","active"]],
-  members:["users",["name","phone","status"]],
+  members:["users",["name","phone","status","permissions_json"]],
   tickets:["tickets",["status","assigned_to"]],
   emailTemplates:["email_templates",["subject","body","active"]],
   withdrawals:["withdrawals",["status","admin_note"]],
@@ -202,7 +202,7 @@ async function updateResource(env,resource,id,b,user) {
  const conf=configs[resource];if(!conf)throw new Error("ไม่อนุญาตให้แก้ไขข้อมูลนี้");
  if(resource==="members"&&("role" in b)&&user.role!=="super_admin")throw new Error("เฉพาะ Super Admin เท่านั้นที่เปลี่ยนสิทธิ์ได้");
  const sets=[],vals=[];for(const k of conf[1])if(Object.prototype.hasOwnProperty.call(b,k)){sets.push(k+"=?");let v=b[k];if(["active","featured","sort_order","price","member_price","agent_price","commission_value","guarantee_days","stock_quantity","download_limit","discount_value","min_order","max_discount","usage_limit","per_user_limit"].includes(k)&&v!==null)v=Number(v);vals.push(v);}
- if(resource==="members"&&user.role==="super_admin"&&Object.prototype.hasOwnProperty.call(b,"role")){sets.push("role=?");vals.push(b.role);}
+ if(resource==="members"&&user.role==="super_admin"&&Object.prototype.hasOwnProperty.call(b,"role")){if(!["member","agent","staff","admin","super_admin"].includes(b.role))throw new Error("role ไม่ถูกต้อง");sets.push("role=?");vals.push(b.role);}
  if(!sets.length)return;
  sets.push("updated_at=?");vals.push(now());vals.push(id);
  await env.DB.prepare("UPDATE "+conf[0]+" SET "+sets.join(",")+" WHERE "+(resource==="settings"?"key":"id")+"=?").bind(...vals).run();
@@ -228,7 +228,7 @@ async function approvePayment(env,paymentId,admin,req) {
    if(amount>0){await env.DB.prepare("INSERT OR IGNORE INTO agent_commissions (id,agent_id,order_id,order_item_id,amount,status) VALUES (?,?,?,?,?,'pending')").bind(ID(),buyer.referred_by,p.oid,it.id,amount).run();await env.DB.prepare("INSERT INTO wallets (user_id,balance,pending_balance) VALUES (?,0,?) ON CONFLICT(user_id) DO UPDATE SET pending_balance=pending_balance+excluded.pending_balance").bind(buyer.referred_by,amount).run();}
   }
  }
- if(!tasks)await env.DB.prepare("UPDATE orders SET status='completed',updated_at=? WHERE id=?").bind(now(),p.oid).run();
+ if(!tasks){await env.DB.prepare("UPDATE orders SET status='completed',updated_at=? WHERE id=?").bind(now(),p.oid).run();await notify(env,p.user_id,"ฟอนต์พร้อมดาวน์โหลดแล้ว","คำสั่งซื้อ "+p.order_no+" มีไฟล์พร้อมดาวน์โหลดในหน้ารายละเอียดคำสั่งซื้อ","work_completed",{order_no:p.order_no});}
  const details=await env.DB.prepare("SELECT name,email FROM users WHERE id=?").bind(p.user_id).first();
  await notify(env,p.user_id,"ยืนยันการชำระเงินแล้ว","ร้านตรวจสอบยอดชำระของ "+p.order_no+" เรียบร้อยแล้ว","payment_approved",{order_no:p.order_no});
  await audit(env,admin,"payment.approve","payments",paymentId,{order_no:p.order_no},req);
@@ -245,7 +245,7 @@ async function completeTask(env,taskId,b,admin,req) {
  const status=b.status||"in_progress";
  await env.DB.prepare("UPDATE service_tasks SET status=?,assigned_to=COALESCE(?,assigned_to),customer_note=?,admin_note=?,result_note=?,started_at=CASE WHEN ?='in_progress' AND started_at IS NULL THEN ? ELSE started_at END,completed_at=CASE WHEN ?='completed' THEN ? ELSE completed_at END,updated_at=? WHERE id=?")
  .bind(status,admin.id,b.customer_note||null,b.admin_note||null,b.result_note||null,status,now(),status,now(),now(),taskId).run();
- if(b.customer_note||status==="completed"||status==="in_progress")await notify(env,t.user_id,status==="completed"?"ดำเนินการสำเร็จแล้ว":"อัปเดตสถานะคำสั่งซื้อ","คำสั่งซื้อ "+t.order_no+" : "+(b.customer_note||status),"work_completed",{order_no:t.order_no});
+ if(status!=="completed"&&(b.customer_note||status==="in_progress"))await notify(env,t.user_id,"อัปเดตสถานะคำสั่งซื้อ","คำสั่งซื้อ "+t.order_no+" : "+(b.customer_note||status),status==="in_progress"?"work_started":null,{order_no:t.order_no});
  const left=await env.DB.prepare("SELECT COUNT(*) AS n FROM service_tasks WHERE order_id=? AND status NOT IN ('completed','done','success')").bind(t.order_id).first();
  if(Number(left.n)===0){
   await env.DB.prepare("UPDATE orders SET status='completed',updated_at=? WHERE id=?").bind(now(),t.order_id).run();
