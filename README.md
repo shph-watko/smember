@@ -2,6 +2,10 @@
 
 ระบบสมาชิกและร้านค้าดิจิทัลสำหรับแอปพรีเมียม เติมเกมโดยแอดมิน และฟอนต์ดิจิทัล
 
+## Live URL
+- Worker / storefront: https://smember.hr-phonixcenter.workers.dev
+- Google OAuth callback: https://smember.hr-phonixcenter.workers.dev/auth/google/callback
+
 ## Stack
 - Cloudflare Workers (Worker name: smember)
 - Cloudflare D1 (database: smember)
