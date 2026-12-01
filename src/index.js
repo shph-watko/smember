@@ -222,7 +222,8 @@ async function adminResourceList(env,resource) {
   emailLogs:"SELECT * FROM email_logs ORDER BY sent_at DESC LIMIT 300",
   audit:"SELECT a.*,u.name AS actor_name FROM audit_logs a LEFT JOIN users u ON u.id=a.actor_id ORDER BY a.created_at DESC LIMIT 500",
   staff:"SELECT id,email,name,role,status,permissions_json,created_at FROM users WHERE role IN ('staff','admin','super_admin') ORDER BY created_at DESC",
-  commissions:"SELECT c.*,u.name AS agent_name,o.order_no FROM agent_commissions c JOIN users u ON u.id=c.agent_id JOIN orders o ON o.id=c.order_id ORDER BY c.created_at DESC LIMIT 300"
+  commissions:"SELECT c.*,u.name AS agent_name,o.order_no FROM agent_commissions c JOIN users u ON u.id=c.agent_id JOIN orders o ON o.id=c.order_id ORDER BY c.created_at DESC LIMIT 300",
+  refunds:"SELECT r.*,o.order_no,u.name AS user_name,u.email FROM refund_requests r JOIN orders o ON o.id=r.order_id JOIN users u ON u.id=r.user_id ORDER BY r.created_at DESC LIMIT 300"
  }[resource];
  if(!q) return null;
  const rows=await env.DB.prepare(q).all();return rows.results||[];
@@ -475,6 +476,27 @@ async function route(req,env,ctx) {
   }
   if(path==="/api/orders"&&req.method==="POST"){if(!user)return json({error:"กรุณาเข้าสู่ระบบ"},401);return apiOrderCreate(req,env,user);}
   if(path==="/api/orders"&&req.method==="GET"){if(!user)return json({error:"กรุณาเข้าสู่ระบบ"},401);const rows=await env.DB.prepare("SELECT * FROM orders WHERE user_id=? ORDER BY created_at DESC").bind(user.id).all();return json({orders:rows.results||[]});}
+  const cancelMatch=path.match(/^\/api\/orders\/([^/]+)\/(cancel|refund-request)$/);
+  if(cancelMatch&&req.method==="POST"){
+   if(!user)return json({error:"กรุณาเข้าสู่ระบบ"},401);
+   const d=await orderDetails(env,cancelMatch[1]);
+   if(!d||d.order.user_id!==user.id)return json({error:"ไม่พบคำสั่งซื้อ"},404);
+   if(cancelMatch[2]==="cancel"){
+    if(!["unpaid","rejected","expired"].includes(d.order.payment_status))return json({error:"ไม่สามารถยกเลิกคำสั่งซื้อในสถานะนี้ได้"},400);
+    await env.DB.prepare("UPDATE orders SET status='cancelled',updated_at=? WHERE id=?").bind(now(),d.order.id).run();
+    await notify(env,user.id,"ยกเลิกคำสั่งซื้อแล้ว","คำสั่งซื้อ "+d.order.order_no+" ถูกยกเลิกแล้ว",null);
+    return json({ok:true});
+   }
+   if(d.order.payment_status!=="paid")return json({error:"คำขอคืนเงินทำได้หลังชำระเงินสำเร็จเท่านั้น"},400);
+   const b=await req.json();const reason=String(b.reason||"").trim();
+   if(reason.length<5)return json({error:"กรุณาระบุเหตุผลอย่างน้อย 5 ตัวอักษร"},400);
+   const existing=await env.DB.prepare("SELECT id FROM refund_requests WHERE order_id=? AND status IN ('requested','processing')").bind(d.order.id).first();
+   if(existing)return json({error:"มีคำขอคืนเงินของออเดอร์นี้อยู่แล้ว"},400);
+   const rid=ID();
+   await env.DB.prepare("INSERT INTO refund_requests (id,order_id,user_id,amount,reason) VALUES (?,?,?,?,?)").bind(rid,d.order.id,user.id,d.order.total,reason).run();
+   await notifyAdmins(env,"มีคำขอคืนเงินใหม่","ออเดอร์ "+d.order.order_no+" เหตุผล: "+reason,null);
+   return json({ok:true,id:rid},201);
+  }
   const orderMatch=path.match(/^\/api\/orders\/([^/]+)(?:\/(slip))?$/);
   if(orderMatch){
    if(!user)return json({error:"กรุณาเข้าสู่ระบบ"},401);const d=await orderDetails(env,orderMatch[1]);if(!d||(!isAdmin(user)&&d.order.user_id!==user.id))return json({error:"ไม่พบคำสั่งซื้อ"},404);
