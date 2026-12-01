@@ -324,7 +324,11 @@ async function dashboard(env) {
  const q=async(sql)=>{const r=await env.DB.prepare(sql).first();return r&&r.n||0};
  const sales=await env.DB.prepare("SELECT COALESCE(SUM(total),0) AS n FROM orders WHERE payment_status='paid' AND date(created_at)=date('now')").first();
  const recent=await env.DB.prepare("SELECT o.order_no,o.total,o.payment_status,o.status,o.created_at,u.email FROM orders o JOIN users u ON u.id=o.user_id ORDER BY o.created_at DESC LIMIT 8").all();
- return {today_sales:sales.n,orders_total:await q("SELECT COUNT(*) AS n FROM orders"),awaiting_slips:await q("SELECT COUNT(*) AS n FROM payments WHERE status IN ('pending','awaiting_review')"),open_tasks:await q("SELECT COUNT(*) AS n FROM service_tasks WHERE status NOT IN ('completed','done','success')"),members_total:await q("SELECT COUNT(*) AS n FROM users"),agents_total:await q("SELECT COUNT(*) AS n FROM users WHERE role='agent'"),recent_orders:recent.results||[]};
+ const byDay=await env.DB.prepare("SELECT date(created_at) AS day,COUNT(*) AS orders,SUM(total) AS sales FROM orders WHERE payment_status='paid' AND date(created_at)>=date('now','-29 day') GROUP BY date(created_at) ORDER BY day DESC").all();
+ const top=await env.DB.prepare("SELECT oi.product_name,SUM(oi.quantity) AS quantity,SUM(oi.total_price) AS sales FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.payment_status='paid' GROUP BY oi.product_name ORDER BY sales DESC LIMIT 10").all();
+ const refunds=await env.DB.prepare("SELECT COALESCE(SUM(amount),0) AS n FROM refund_requests WHERE status='paid'").first();
+ const cancelled=await q("SELECT COUNT(*) AS n FROM orders WHERE status='cancelled'");
+ return {today_sales:sales.n,orders_total:await q("SELECT COUNT(*) AS n FROM orders"),awaiting_slips:await q("SELECT COUNT(*) AS n FROM payments WHERE status IN ('pending','awaiting_review')"),open_tasks:await q("SELECT COUNT(*) AS n FROM service_tasks WHERE status NOT IN ('completed','done','success')"),members_total:await q("SELECT COUNT(*) AS n FROM users"),agents_total:await q("SELECT COUNT(*) AS n FROM users WHERE role='agent'"),recent_orders:recent.results||[],sales_by_day:byDay.results||[],top_products:top.results||[],refund_total:refunds.n,cancelled_orders:cancelled};
 }
 async function adminRoute(req,env,url,user) {
  const p=url.pathname.split("/").filter(Boolean);const resource=p[2]||"";
@@ -474,6 +478,7 @@ async function route(req,env,ctx) {
    const categories=await env.DB.prepare("SELECT * FROM categories WHERE active=1 ORDER BY sort_order").all();
    return json({products:products.results||[],categories:categories.results||[]});
   }
+  if(path==="/api/announcements"&&req.method==="GET"){const a=await env.DB.prepare("SELECT id,title,body,starts_at,ends_at,created_at FROM announcements WHERE status='published' AND (starts_at IS NULL OR starts_at<=?) AND (ends_at IS NULL OR ends_at>=?) ORDER BY created_at DESC LIMIT 10").bind(now(),now()).all();return json({announcements:a.results||[]});}
   if(path==="/api/faqs"&&req.method==="GET"){const f=await env.DB.prepare("SELECT * FROM faqs WHERE active=1 ORDER BY sort_order").all();return json({faqs:f.results||[]});}
   if(path==="/api/profile"&&req.method==="POST"){
    if(!user)return json({error:"กรุณาเข้าสู่ระบบ"},401);const b=await req.json();const name=String(b.name||"").trim();if(!name||name.length>80)return json({error:"กรุณาระบุชื่อไม่เกิน 80 ตัวอักษร"},400);
@@ -523,7 +528,20 @@ async function route(req,env,ctx) {
   const ticketMatch=path.match(/^\/api\/tickets\/([^/]+)(?:\/(reply))?$/);if(ticketMatch&&req.method==="GET"){if(!user)return json({error:"กรุณาเข้าสู่ระบบ"},401);const t=await env.DB.prepare("SELECT * FROM tickets WHERE id=?").bind(ticketMatch[1]).first();if(!t||(!isAdmin(user)&&t.user_id!==user.id))return json({error:"ไม่พบคำร้อง"},404);const m=await env.DB.prepare("SELECT m.*,u.name AS sender_name FROM ticket_messages m JOIN users u ON u.id=m.sender_id WHERE m.ticket_id=? AND (m.internal=0 OR ?=1) ORDER BY m.created_at").bind(t.id,isAdmin(user)?1:0).all();return json({ticket:t,messages:m.results||[]});}
   if(ticketMatch&&ticketMatch[2]&&req.method==="POST"){if(!user)return json({error:"กรุณาเข้าสู่ระบบ"},401);const t=await env.DB.prepare("SELECT * FROM tickets WHERE id=?").bind(ticketMatch[1]).first();if(!t||(!isAdmin(user)&&t.user_id!==user.id))return json({error:"ไม่พบคำร้อง"},404);const b=await req.json();await env.DB.prepare("INSERT INTO ticket_messages (id,ticket_id,sender_id,message,internal) VALUES (?,?,?,?,?)").bind(ID(),t.id,user.id,String(b.message||""),Number(isAdmin(user)&&b.internal?1:0)).run();await env.DB.prepare("UPDATE tickets SET status=?,updated_at=? WHERE id=?").bind(isAdmin(user)?"in_progress":"open",now(),t.id).run();if(isAdmin(user))await notify(env,t.user_id,"มีการตอบกลับคำร้อง","เจ้าหน้าที่ตอบกลับคำร้อง "+t.ticket_no,null);return json({ok:true});}
   if(path==="/api/agent/apply"&&req.method==="POST"){if(!user)return json({error:"กรุณาเข้าสู่ระบบ"},401);if(user.role==="agent")return json({error:"บัญชีนี้เป็นตัวแทนอยู่แล้ว"},400);const old=await env.DB.prepare("SELECT id,status FROM agent_applications WHERE user_id=? AND status='pending'").bind(user.id).first();if(old)return json({error:"คุณมีใบสมัครที่รอตรวจสอบอยู่แล้ว"},400);const b=await req.json();await env.DB.prepare("INSERT INTO agent_applications (id,user_id,channel,note,status) VALUES (?,?,?,?,?)").bind(ID(),user.id,String(b.channel||""),String(b.note||""),"pending").run();await notifyAdmins(env,"มีใบสมัครตัวแทนใหม่","สมาชิก "+user.email+" ส่งใบสมัครตัวแทน","admin_agent_application",{name:user.name,email:user.email});return json({ok:true});}
-  if(path==="/api/agent/summary"&&req.method==="GET"){if(!user||user.role!=="agent")return json({error:"เมนูนี้สำหรับตัวแทน"},403);const w=await env.DB.prepare("SELECT * FROM wallets WHERE user_id=?").bind(user.id).first();const c=await env.DB.prepare("SELECT c.*,o.order_no FROM agent_commissions c JOIN orders o ON o.id=c.order_id WHERE c.agent_id=? ORDER BY c.created_at DESC LIMIT 100").bind(user.id).all();const referrals=await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE referred_by=?").bind(user.id).first();return json({wallet:w,commissions:c.results||[],referrals:referrals.n,referral_code:user.referral_code});}
+  if(path==="/api/agent/summary"&&req.method==="GET"){
+   if(!user||user.role!=="agent")return json({error:"เมนูนี้สำหรับตัวแทน"},403);
+   const w=await env.DB.prepare("SELECT * FROM wallets WHERE user_id=?").bind(user.id).first();
+   const c=await env.DB.prepare("SELECT c.*,o.order_no FROM agent_commissions c JOIN orders o ON o.id=c.order_id WHERE c.agent_id=? ORDER BY c.created_at DESC LIMIT 100").bind(user.id).all();
+   const referrals=await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE referred_by=?").bind(user.id).first();
+   const wd=await env.DB.prepare("SELECT * FROM withdrawals WHERE user_id=? ORDER BY created_at DESC LIMIT 50").bind(user.id).all();
+   const totals=await env.DB.prepare("SELECT COALESCE(SUM(amount),0) AS earned,COALESCE(SUM(paid_amount),0) AS paid FROM agent_commissions WHERE agent_id=?").bind(user.id).first();
+   return json({wallet:w,commissions:c.results||[],withdrawals:wd.results||[],referrals:referrals.n,referral_code:user.referral_code,totals});
+  }
+  if(path==="/api/agent/referrals"&&req.method==="GET"){
+   if(!user||user.role!=="agent")return json({error:"เมนูนี้สำหรับตัวแทน"},403);
+   const rows=await env.DB.prepare("SELECT u.id,u.name,u.email,u.created_at,COUNT(o.id) AS orders_count,COALESCE(SUM(CASE WHEN o.payment_status='paid' THEN o.total ELSE 0 END),0) AS sales FROM users u LEFT JOIN orders o ON o.user_id=u.id WHERE u.referred_by=? GROUP BY u.id ORDER BY u.created_at DESC LIMIT 300").bind(user.id).all();
+   return json({referrals:rows.results||[]});
+  }
   if(path==="/api/agent/withdraw"&&req.method==="POST"){
    if(!user||user.role!=="agent")return json({error:"เมนูนี้สำหรับตัวแทน"},403);
    const b=await req.json();const amount=Number(b.amount);
