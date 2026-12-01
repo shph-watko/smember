@@ -1,0 +1,98 @@
+# smember
+
+ระบบสมาชิกและร้านค้าดิจิทัลสำหรับแอปพรีเมียม เติมเกมโดยแอดมิน และฟอนต์ดิจิทัล
+
+## Stack
+- Cloudflare Workers (Worker name: smember)
+- Cloudflare D1 (database: smember)
+- Cloudflare R2 (bucket: smember)
+- Google OAuth 2.0 สำหรับเข้าสู่ระบบเท่านั้น
+- Gmail API สำหรับอีเมลแจ้งเตือน
+
+## Features
+- Google-only sign-in; ดึงชื่อ อีเมล และรูปโปรไฟล์จาก Google
+- สมาชิก, โปรไฟล์, ประวัติคำสั่งซื้อ, notifications, tickets
+- Catalog สำหรับแอปพรีเมียม / เติมเกม / ฟอนต์
+- PromptPay QR ตามยอดคำสั่งซื้อ, อัปโหลดสลิปเข้า R2, แอดมินอนุมัติเอง
+- คิวงานแอปและเกมโดยเจ้าหน้าที่ (ไม่มี game-topup automation)
+- Font download authorization
+- Agent referrals, commissions, wallets, withdrawals
+- Admin dashboard, product/order/member/coupon/ticket/content/staff management
+- Audit log, email templates and sending logs
+- Pastel-blue / cream responsive UI, bottom navigation, centered custom dialogs, Lucide icons, IBM Plex Sans Thai
+
+## Important: email delivery
+Gmail App Password ใช้กับ SMTP/IMAP ไม่ใช่ Gmail REST API โดยตรง และ Worker ชุดนี้ส่งอีเมลผ่าน Gmail API ด้วย OAuth refresh token เพื่อให้ทำงานบน Workers ได้
+ต้องเปิด Gmail API และตั้ง GMAIL_REFRESH_TOKEN ที่มี scope https://www.googleapis.com/auth/gmail.send เพิ่มเติมจาก Google OAuth client ที่ใช้ login
+ห้าม commit refresh token, client secret หรือ App Password ลง GitHub
+
+## Required Cloudflare bindings
+ดูไฟล์ wrangler.jsonc:
+- DB: D1 database smember
+- FILES: R2 bucket smember
+
+## Required Worker secrets / vars
+Secrets:
+- GOOGLE_CLIENT_ID
+- GOOGLE_CLIENT_SECRET
+- ADMIN_EMAILS (อีเมลแอดมินเริ่มต้น คั่นด้วย comma; ตั้งก่อนให้ลูกค้าเข้าเว็บ)
+- PROMPTPAY_ID (เบอร์พร้อมเพย์หรือเลข 13 หลักที่ผูกพร้อมเพย์)
+- GMAIL_REFRESH_TOKEN (ถ้าต้องการส่งอีเมล)
+- GMAIL_SENDER (เช่น ชื่อร้าน <you@gmail.com>)
+
+Variables:
+- APP_URL (URL จริงของ Worker เช่น https://smember.<your-subdomain>.workers.dev)
+
+## Google OAuth setup
+1. เปิด Google Cloud Console และสร้าง/เลือก Project
+2. Enable Google OAuth consent screen และเปิด Gmail API หากจะส่งอีเมล
+3. สร้าง OAuth Client ID ชนิด Web application
+4. Authorized redirect URI ต้องเป็น <APP_URL>/auth/google/callback
+5. ตั้ง GOOGLE_CLIENT_ID และ GOOGLE_CLIENT_SECRET เป็น Worker secrets
+6. Login scopes: openid, email, profile
+7. สำหรับ Gmail sending ให้ขอ gmail.send และสร้าง refresh token ของบัญชีผู้ส่งแยกต่างหาก ตั้งเป็น GMAIL_REFRESH_TOKEN
+8. เพิ่มอีเมลเจ้าของร้านใน ADMIN_EMAILS ก่อนล็อกอินครั้งแรก
+
+## Deploy
+~~~bash
+npm install
+npx wrangler login
+npx wrangler d1 migrations apply smember --remote
+npx wrangler secret put GOOGLE_CLIENT_ID
+npx wrangler secret put GOOGLE_CLIENT_SECRET
+npx wrangler secret put ADMIN_EMAILS
+npx wrangler secret put PROMPTPAY_ID
+# Optional
+npx wrangler secret put GMAIL_REFRESH_TOKEN
+npx wrangler secret put GMAIL_SENDER
+npx wrangler deploy
+~~~
+
+ใส่ URL จริงใน APP_URL ผ่าน Cloudflare Worker Settings > Variables and Secrets หรือ wrangler secret put APP_URL
+
+## Local development
+~~~bash
+npm install
+npx wrangler dev
+~~~
+สำหรับ OAuth local ให้เพิ่ม http://localhost:8787/auth/google/callback เป็น redirect URI ใน Google Cloud Console และตั้ง APP_URL=http://localhost:8787 ใน local environment
+
+## First run checklist
+- [ ] ใส่ Google OAuth credentials
+- [ ] ตั้ง ADMIN_EMAILS เป็นอีเมล Google ของเจ้าของร้าน
+- [ ] ตั้ง PROMPTPAY_ID และทดสอบ QR ด้วยยอดเล็กน้อย
+- [ ] Run D1 migrations
+- [ ] ตั้งค่า APP_URL และ authorized redirect URI
+- [ ] เปิด R2 binding
+- [ ] ทดสอบสมัคร/เข้าสู่ระบบด้วย Google
+- [ ] เพิ่มสินค้าและแพ็กเกจจริง
+- [ ] ทดสอบอัปโหลดสลิปและตรวจสอบยอดเงินจริงก่อนอนุมัติ
+- [ ] หากใช้ Gmail แจ้งเตือน ให้ตั้ง GMAIL_REFRESH_TOKEN แล้วทดสอบอีเมล
+- [ ] ตรวจสอบสิทธิ์จำหน่ายสินค้าและเงื่อนไขคืนเงินก่อนเปิดขาย
+
+## Security notes
+- อนุมัติสลิปต้องเป็นการตรวจสอบเงินจริงโดยแอดมิน ไม่อนุมัติจากรูปภาพอัตโนมัติ
+- ไฟล์ R2 ต้อง private; การดาวน์โหลดตรวจสิทธิ์จาก session และรายการซื้อ
+- ห้ามเก็บรหัสผ่านบริการหรือข้อมูลบัญชีลูกค้าในหมายเหตุทั่วไป
+- Staff permissions ต้องกำหนดเท่าที่จำเป็น
+- สำรอง D1 และทดสอบ restore เป็นประจำ
