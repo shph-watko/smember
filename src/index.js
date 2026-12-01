@@ -370,9 +370,14 @@ async function adminRoute(req,env,url,user) {
  if(req.method==="POST"&&resource==="withdrawals"&&["paid","reject","approve"].includes(p[4])){
   const w=await env.DB.prepare("SELECT * FROM withdrawals WHERE id=?").bind(p[3]).first();if(!w)return json({error:"ไม่พบคำขอ"},404);
   const action=p[4],b=await req.json().catch(()=>({}));
-  if(action==="reject"&&w.status!=="rejected"&&w.status!=="paid")await env.DB.prepare("UPDATE wallets SET balance=balance+?,updated_at=? WHERE user_id=?").bind(w.amount,now(),w.user_id).run();
+  if(action==="reject"&&w.status!=="rejected"&&w.status!=="paid"){await env.DB.prepare("UPDATE wallets SET balance=balance+?,updated_at=? WHERE user_id=?").bind(w.amount,now(),w.user_id).run();await env.DB.prepare("DELETE FROM withdrawal_allocations WHERE withdrawal_id=?").bind(p[3]).run();}
   await env.DB.prepare("UPDATE withdrawals SET status=?,admin_note=?,processed_by=?,processed_at=? WHERE id=?").bind(action==="approve"?"approved":action==="paid"?"paid":"rejected",b.note||null,user.id,now(),p[3]).run();
-  if(action==="paid")await env.DB.prepare("UPDATE agent_commissions SET status='paid',updated_at=? WHERE agent_id=? AND status='available'").bind(now(),w.user_id).run();
+  if(action==="paid"){
+   const allocations=await env.DB.prepare("SELECT commission_id,amount FROM withdrawal_allocations WHERE withdrawal_id=?").bind(p[3]).all();
+   for(const a of allocations.results||[]){
+    await env.DB.prepare("UPDATE agent_commissions SET paid_amount=MIN(amount,paid_amount+?),status=CASE WHEN paid_amount+?>=amount-0.004 THEN 'paid' ELSE 'available' END,updated_at=? WHERE id=?").bind(a.amount,a.amount,now(),a.commission_id).run();
+   }
+  }
   await notify(env,w.user_id,"อัปเดตคำขอถอนเงิน","คำขอถอนเงิน "+Number(w.amount).toFixed(2)+" บาท: "+action,null);
   await audit(env,user,"withdrawal."+action,"withdrawals",p[3],{amount:w.amount},req);return json({ok:true});
  }
@@ -519,7 +524,24 @@ async function route(req,env,ctx) {
   if(ticketMatch&&ticketMatch[2]&&req.method==="POST"){if(!user)return json({error:"กรุณาเข้าสู่ระบบ"},401);const t=await env.DB.prepare("SELECT * FROM tickets WHERE id=?").bind(ticketMatch[1]).first();if(!t||(!isAdmin(user)&&t.user_id!==user.id))return json({error:"ไม่พบคำร้อง"},404);const b=await req.json();await env.DB.prepare("INSERT INTO ticket_messages (id,ticket_id,sender_id,message,internal) VALUES (?,?,?,?,?)").bind(ID(),t.id,user.id,String(b.message||""),Number(isAdmin(user)&&b.internal?1:0)).run();await env.DB.prepare("UPDATE tickets SET status=?,updated_at=? WHERE id=?").bind(isAdmin(user)?"in_progress":"open",now(),t.id).run();if(isAdmin(user))await notify(env,t.user_id,"มีการตอบกลับคำร้อง","เจ้าหน้าที่ตอบกลับคำร้อง "+t.ticket_no,null);return json({ok:true});}
   if(path==="/api/agent/apply"&&req.method==="POST"){if(!user)return json({error:"กรุณาเข้าสู่ระบบ"},401);if(user.role==="agent")return json({error:"บัญชีนี้เป็นตัวแทนอยู่แล้ว"},400);const old=await env.DB.prepare("SELECT id,status FROM agent_applications WHERE user_id=? AND status='pending'").bind(user.id).first();if(old)return json({error:"คุณมีใบสมัครที่รอตรวจสอบอยู่แล้ว"},400);const b=await req.json();await env.DB.prepare("INSERT INTO agent_applications (id,user_id,channel,note,status) VALUES (?,?,?,?,?)").bind(ID(),user.id,String(b.channel||""),String(b.note||""),"pending").run();await notifyAdmins(env,"มีใบสมัครตัวแทนใหม่","สมาชิก "+user.email+" ส่งใบสมัครตัวแทน","admin_agent_application",{name:user.name,email:user.email});return json({ok:true});}
   if(path==="/api/agent/summary"&&req.method==="GET"){if(!user||user.role!=="agent")return json({error:"เมนูนี้สำหรับตัวแทน"},403);const w=await env.DB.prepare("SELECT * FROM wallets WHERE user_id=?").bind(user.id).first();const c=await env.DB.prepare("SELECT c.*,o.order_no FROM agent_commissions c JOIN orders o ON o.id=c.order_id WHERE c.agent_id=? ORDER BY c.created_at DESC LIMIT 100").bind(user.id).all();const referrals=await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE referred_by=?").bind(user.id).first();return json({wallet:w,commissions:c.results||[],referrals:referrals.n,referral_code:user.referral_code});}
-  if(path==="/api/agent/withdraw"&&req.method==="POST"){if(!user||user.role!=="agent")return json({error:"เมนูนี้สำหรับตัวแทน"},403);const b=await req.json();const amount=Number(b.amount);const minimum=await env.DB.prepare("SELECT value FROM site_settings WHERE key='agent_min_withdrawal'").first();const min=Number(minimum&&minimum.value||100);const w=await env.DB.prepare("SELECT * FROM wallets WHERE user_id=?").bind(user.id).first();if(!Number.isFinite(amount)||amount<min)return json({error:"ยอดถอนขั้นต่ำ ฿"+min},400);if(!w||amount>w.balance)return json({error:"ยอดเงินพร้อมถอนมีไม่เพียงพอ"},400);await env.DB.prepare("UPDATE wallets SET balance=balance-?,updated_at=? WHERE user_id=?").bind(amount,now(),user.id).run();await env.DB.prepare("INSERT INTO withdrawals (id,user_id,amount,bank_name,account_name,account_number) VALUES (?,?,?,?,?,?)").bind(ID(),user.id,amount,b.bank_name,b.account_name,b.account_number).run();await notifyAdmins(env,"มีคำขอถอนเงินใหม่","ตัวแทน "+user.email+" ขอถอน ฿"+amount,"admin_withdrawal",{name:user.name,email:user.email,amount:amount.toFixed(2)});return json({ok:true});}
+  if(path==="/api/agent/withdraw"&&req.method==="POST"){
+   if(!user||user.role!=="agent")return json({error:"เมนูนี้สำหรับตัวแทน"},403);
+   const b=await req.json();const amount=Number(b.amount);
+   const minimum=await env.DB.prepare("SELECT value FROM site_settings WHERE key='agent_min_withdrawal'").first();
+   const min=Number(minimum&&minimum.value||100);const w=await env.DB.prepare("SELECT * FROM wallets WHERE user_id=?").bind(user.id).first();
+   if(!Number.isFinite(amount)||amount<min)return json({error:"ยอดถอนขั้นต่ำ ฿"+min},400);
+   if(!w||amount>w.balance)return json({error:"ยอดเงินพร้อมถอนมีไม่เพียงพอ"},400);
+   const available=await env.DB.prepare("SELECT id,MAX(0,amount-paid_amount) AS remaining FROM agent_commissions WHERE agent_id=? AND status IN ('available','paid') AND amount>paid_amount ORDER BY created_at").bind(user.id).all();
+   let left=Math.round(amount*100)/100;const allocations=[];
+   for(const row of available.results||[]){if(left<=0.004)break;const take=Math.min(left,Number(row.remaining));if(take>0){allocations.push({commission_id:row.id,amount:Math.round(take*100)/100});left=Math.round((left-take)*100)/100;}}
+   if(left>0.004)return json({error:"ยอดถอนสูงกว่ายอดค่าคอมมิชชันที่พร้อมจ่าย กรุณาติดต่อแอดมิน"},400);
+   const wid=ID();
+   await env.DB.prepare("UPDATE wallets SET balance=balance-?,updated_at=? WHERE user_id=?").bind(amount,now(),user.id).run();
+   await env.DB.prepare("INSERT INTO withdrawals (id,user_id,amount,bank_name,account_name,account_number) VALUES (?,?,?,?,?,?)").bind(wid,user.id,amount,b.bank_name,b.account_name,b.account_number).run();
+   for(const a of allocations)await env.DB.prepare("INSERT INTO withdrawal_allocations (id,withdrawal_id,commission_id,amount) VALUES (?,?,?,?)").bind(ID(),wid,a.commission_id,a.amount).run();
+   await notifyAdmins(env,"มีคำขอถอนเงินใหม่","ตัวแทน "+user.email+" ขอถอน ฿"+amount,"admin_withdrawal",{name:user.name,email:user.email,amount:amount.toFixed(2)});
+   return json({ok:true,id:wid});
+  }
   const downloadMatch=path.match(/^\/api\/download\/([^/]+)$/);if(downloadMatch&&req.method==="GET"){if(!user)return json({error:"กรุณาเข้าสู่ระบบ"},401);const fd=await env.DB.prepare("SELECT * FROM font_downloads WHERE id=? AND user_id=?").bind(downloadMatch[1],user.id).first();if(!fd||fd.downloads>=fd.max_downloads||(fd.expires_at&&new Date(fd.expires_at)<new Date()))return json({error:"ไม่มีสิทธิ์ดาวน์โหลดหรือใช้สิทธิ์ครบแล้ว"},403);const obj=await env.FILES.get(fd.file_key);if(!obj)return json({error:"ไม่พบไฟล์ กรุณาติดต่อร้าน"},404);await env.DB.prepare("UPDATE font_downloads SET downloads=downloads+1 WHERE id=?").bind(fd.id).run();return new Response(obj.body,{headers:{"content-type":obj.httpMetadata&&obj.httpMetadata.contentType||"application/octet-stream","content-disposition":"attachment; filename=\"font-download\"","cache-control":"private, no-store"}});}
   if(path.startsWith("/api/admin/")){
    if(!user)return json({error:"กรุณาเข้าสู่ระบบ"},401);
