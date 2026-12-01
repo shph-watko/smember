@@ -245,7 +245,7 @@ async function completeTask(env,taskId,b,admin,req) {
  const status=b.status||"in_progress";
  await env.DB.prepare("UPDATE service_tasks SET status=?,assigned_to=COALESCE(?,assigned_to),customer_note=?,admin_note=?,result_note=?,started_at=CASE WHEN ?='in_progress' AND started_at IS NULL THEN ? ELSE started_at END,completed_at=CASE WHEN ?='completed' THEN ? ELSE completed_at END,updated_at=? WHERE id=?")
  .bind(status,admin.id,b.customer_note||null,b.admin_note||null,b.result_note||null,status,now(),status,now(),now(),taskId).run();
- if(status!=="completed"&&(b.customer_note||status==="in_progress"))await notify(env,t.user_id,"อัปเดตสถานะคำสั่งซื้อ","คำสั่งซื้อ "+t.order_no+" : "+(b.customer_note||status),status==="in_progress"?"work_started":null,{order_no:t.order_no});
+ if(status!=="completed"&&(b.customer_note||status==="in_progress"||status==="email_received"))await notify(env,t.user_id,status==="email_received"?"รับอีเมลเรียบร้อยแล้ว":"อัปเดตสถานะคำสั่งซื้อ","คำสั่งซื้อ "+t.order_no+" : "+(b.customer_note||status),status==="in_progress"?"work_started":status==="email_received"?"email_received":null,{order_no:t.order_no});
  const left=await env.DB.prepare("SELECT COUNT(*) AS n FROM service_tasks WHERE order_id=? AND status NOT IN ('completed','done','success')").bind(t.order_id).first();
  if(Number(left.n)===0){
   await env.DB.prepare("UPDATE orders SET status='completed',updated_at=? WHERE id=?").bind(now(),t.order_id).run();
@@ -348,6 +348,7 @@ async function route(req,env,ctx) {
    const uid=ID();await env.DB.prepare("INSERT INTO users (id,google_sub,email,name,avatar_url,role,referral_code,referred_by) VALUES (?,?,?,?,?,?,?,?)").bind(uid,info.sub,info.email,info.name||info.email.split("@")[0],info.picture||null,isOwner?"super_admin":"member","MB"+crypto.randomUUID().slice(0,8).toUpperCase(),referrer?referrer.id:null).run();
    await env.DB.prepare("INSERT OR IGNORE INTO wallets (user_id) VALUES (?)").bind(uid).run();
    u=await env.DB.prepare("SELECT * FROM users WHERE id=?").bind(uid).first();
+   await notifyAdmins(env,"มีสมาชิกใหม่","สมาชิกใหม่ "+info.name+" ("+info.email+") สมัครเข้าระบบแล้ว","member_joined",{name:info.name||info.email,email:info.email});
   }else{
    const role=isOwner?"super_admin":u.role;
    await env.DB.prepare("UPDATE users SET google_sub=?,email=?,name=COALESCE(NULLIF(name,''),?),avatar_url=?,role=?,updated_at=? WHERE id=?").bind(info.sub,info.email,info.name||"",info.picture||null,role,now(),u.id).run();
