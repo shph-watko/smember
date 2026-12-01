@@ -420,4 +420,4 @@ async function route(req,env,ctx) {
  }
  return new Response("Not Found",{status:404});
 }
-export default { async fetch(request,env,ctx) { try { return await route(request,env,ctx); } catch(e) { return json({error:String(e&&e.message||e)},500); } }
+export default { async fetch(request,env,ctx) { try { return await route(request,env,ctx); } catch(e) { return json({error:String(e&&e.message||e)},500); } } };
