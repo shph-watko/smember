@@ -1,4 +1,5 @@
 import { UI } from "./ui.js";
+import { connect } from "cloudflare:sockets";
 
 const COOKIE = "smember_session";
 const ID = () => crypto.randomUUID();
@@ -51,15 +52,77 @@ async function notifyAdmins(env,title,body,eventKey,vars) {
 }
 function b64url(bytes) { let s=""; for(const b of bytes)s+=String.fromCharCode(b); return btoa(s).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/g,""); }
 function utf8b64(s) { return b64url(new TextEncoder().encode(s)); }
+function b64(bytes) {
+ let binary="";
+ for(let i=0;i<bytes.length;i++) binary+=String.fromCharCode(bytes[i]);
+ return btoa(binary);
+}
+function utf8b64(text) { return b64(new TextEncoder().encode(String(text))); }
 async function sendGmail(env,to,subject,body) {
- if(!env.GOOGLE_CLIENT_ID||!env.GOOGLE_CLIENT_SECRET||!env.GMAIL_REFRESH_TOKEN) throw new Error("ยังไม่ได้ตั้งค่า Gmail API refresh token");
- const tokenRes=await fetch("https://oauth2.googleapis.com/token",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:env.GOOGLE_CLIENT_ID,client_secret:env.GOOGLE_CLIENT_SECRET,refresh_token:env.GMAIL_REFRESH_TOKEN,grant_type:"refresh_token"})});
- const token=await tokenRes.json(); if(!token.access_token) throw new Error("ไม่สามารถต่ออายุ Gmail access token ได้");
- const sender=env.GMAIL_SENDER||"s.member";
- const subj="=?UTF-8?B?"+utf8b64(subject)+"?=";
- const raw="To: "+to+"\r\nFrom: "+sender+"\r\nSubject: "+subj+"\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"+utf8b64(body);
- const result=await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send",{method:"POST",headers:{Authorization:"Bearer "+token.access_token,"Content-Type":"application/json"},body:JSON.stringify({raw:utf8b64(raw)})});
- if(!result.ok) throw new Error("Gmail API ส่งไม่สำเร็จ: "+(await result.text()).slice(0,300));
+ const username=String(env.GMAIL_USER||"").trim();
+ const password=String(env.GMAIL_APP_PASSWORD||"").replace(/\s/g,"");
+ if(!username||!password) throw new Error("ยังไม่ได้ตั้งค่า GMAIL_USER และ GMAIL_APP_PASSWORD");
+ const senderName=String(env.GMAIL_SENDER_NAME||"s.member").replace(/[\r\n"]/g," ").slice(0,80);
+ const cleanTo=String(to||"").replace(/[\r\n<>]/g,"").trim();
+ if(!cleanTo) throw new Error("ไม่พบอีเมลผู้รับ");
+ const socket=connect({hostname:"smtp.gmail.com",port:465},{secureTransport:"on"});
+ const reader=socket.readable.getReader();
+ const writer=socket.writable.getWriter();
+ const decoder=new TextDecoder();
+ const encoder=new TextEncoder();
+ let buffer="";
+ const write=async(text)=>writer.write(encoder.encode(text));
+ const readReply=async()=>{
+  const lines=[];
+  while(true){
+   let pos=buffer.indexOf("\n");
+   while(pos<0){
+    const chunk=await reader.read();
+    if(chunk.done) throw new Error("SMTP connection closed unexpectedly");
+    buffer+=decoder.decode(chunk.value,{stream:true});
+    pos=buffer.indexOf("\n");
+    if(buffer.length>65536)throw new Error("SMTP response too large");
+   }
+   const line=buffer.slice(0,pos).replace(/\r$/,"");
+   buffer=buffer.slice(pos+1);
+   lines.push(line);
+   if(/^\d{3} /.test(line))return {code:Number(line.slice(0,3)),text:lines.join("\n")};
+  }
+ };
+ const expect=async(codes)=>{
+  const r=await readReply();
+  if(!codes.includes(r.code))throw new Error("Gmail SMTP error: "+r.text);
+  return r;
+ };
+ try{
+  await socket.opened;
+  await expect([220]);
+  await write("EHLO smember\r\n"); await expect([250]);
+  await write("AUTH LOGIN\r\n"); await expect([334]);
+  await write(utf8b64(username)+"\r\n"); await expect([334]);
+  await write(utf8b64(password)+"\r\n"); await expect([235]);
+  await write("MAIL FROM:<"+username+">\r\n"); await expect([250]);
+  await write("RCPT TO:<"+cleanTo+">\r\n"); await expect([250,251]);
+  await write("DATA\r\n"); await expect([354]);
+  const encodedBody=utf8b64(body).match(/.{1,76}/g)?.join("\r\n")||"";
+  const encodedSubject=utf8b64(subject);
+  const message=[
+   "From: \""+senderName+"\" <"+username+">",
+   "To: <"+cleanTo+">",
+   "Subject: =?UTF-8?B?"+encodedSubject+"?=",
+   "MIME-Version: 1.0",
+   "Content-Type: text/plain; charset=UTF-8",
+   "Content-Transfer-Encoding: base64",
+   "",
+   encodedBody
+  ].join("\r\n").replace(/(^|\r\n)\./g,"$1..");
+  await write(message+"\r\n.\r\n");
+  await expect([250]);
+  await write("QUIT\r\n");
+ } finally {
+  try { await writer.close(); } catch(e) {}
+  try { await socket.close(); } catch(e) {}
+ }
  return true;
 }
 async function sendEvent(env,user,eventKey,vars) {
