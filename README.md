@@ -7,7 +7,7 @@
 - Cloudflare D1 (database: smember)
 - Cloudflare R2 (bucket: smember)
 - Google OAuth 2.0 สำหรับเข้าสู่ระบบเท่านั้น
-- Gmail API สำหรับอีเมลแจ้งเตือน
+- Gmail SMTP ผ่าน App Password สำหรับอีเมลแจ้งเตือน
 
 ## Features
 - Google-only sign-in; ดึงชื่อ อีเมล และรูปโปรไฟล์จาก Google
@@ -51,7 +51,7 @@ Variables:
 
 ## Google OAuth setup
 1. เปิด Google Cloud Console และสร้าง/เลือก Project
-2. Enable Google OAuth consent screen และเปิด Gmail API หากจะส่งอีเมล
+2. ตั้งค่า Google OAuth consent screen; ไม่ต้องเปิด Gmail API สำหรับระบบส่งอีเมล SMTP
 3. สร้าง OAuth Client ID ชนิด Web application
 4. Authorized redirect URI ต้องเป็น <APP_URL>/auth/google/callback
 5. ตั้ง GOOGLE_CLIENT_ID และ GOOGLE_CLIENT_SECRET เป็น Worker secrets
@@ -75,6 +75,9 @@ npx wrangler deploy
 ~~~
 
 ใส่ URL จริงใน APP_URL ผ่าน Cloudflare Worker Settings > Variables and Secrets หรือ wrangler secret put APP_URL
+
+## GitHub auto deploy (optional)
+เพิ่ม GitHub Actions secrets ใน repository: `CLOUDFLARE_API_TOKEN` และ `CLOUDFLARE_ACCOUNT_ID` จากนั้น push เข้า branch `main` เพื่อให้ workflow deploy Worker โดยอัตโนมัติ (ไม่รัน D1 migrations ซ้ำในทุก deploy)
 
 ## Local development
 ~~~bash
